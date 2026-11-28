@@ -68,6 +68,50 @@ ollama create glados-ft-8b -f training/Modelfile.8b
 - [ ] Comparer 4B et 8B sur les mêmes ~20 questions (culture, persona, tool calls, latence vocale).
 - [ ] Garder le 8B seulement si la différence se sent. Sinon, recommenter la ligne.
 
+## 6. Parler à GLaDOS partout (tunnel Cloudflare + app Android)
+
+Le PC fixe fait serveur : il doit rester allumé (ou en veille désactivée sur secteur).
+
+### 6a. Tunnel (dashboard Cloudflare, one.dash.cloudflare.com)
+
+- [ ] Networks > Tunnels > Create a tunnel > Cloudflared, nom `glados`. Copier le **token** affiché.
+- [ ] Onglet Public Hostname : `glados.<ton domaine>` -> Service `HTTPS` `localhost:8050`.
+      Dans « Additional application settings > TLS », activer **No TLS Verify**
+      (le certificat local de GLaDOS est signé par sa propre CA ; la connexion reste sur le PC).
+- [ ] Sur le PC fixe (PowerShell, à la racine du repo) :
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup_tunnel_windows.ps1 -Token <token> -PublicUrl https://glados.<ton domaine> -Autostart -NoSleep
+```
+
+  (`-Autostart` lance GLaDOS à l'ouverture de session, `-NoSleep` empêche la veille sur secteur.)
+
+### 6b. Cloudflare Access (fortement conseillé : GLaDOS a accès au shell du PC)
+
+- [ ] Access > Service credentials > Service Tokens > Create, nom `glados-app`.
+      Noter **Client ID** et **Client Secret** (le secret n'est affiché qu'une fois).
+- [ ] Access > Applications > Add > Self-hosted, domaine `glados.<ton domaine>`, deux policies :
+  - `App` : Action **Service Auth**, Include > Service Token > `glados-app`.
+  - `Moi` : Action **Allow**, Include > Emails > ton adresse (pour ouvrir la console dans un navigateur ; code reçu par mail).
+
+### 6c. App Android
+
+- [ ] Compiler l'APK (sur le laptop) : `cd android && ./gradlew assembleDebug`
+      -> `android/app/build/outputs/apk/debug/app-debug.apk`.
+- [ ] L'envoyer au téléphone : `kdeconnect-cli -n "Galaxy A52s" --share android/app/build/outputs/apk/debug/app-debug.apk`,
+      puis l'ouvrir sur le téléphone et autoriser l'installation.
+- [ ] Sur le PC fixe, GLaDOS lancé : `uv run --no-sync glados pair` -> copier le **premier lien** (`https://glados.<domaine>/?token=…`).
+- [ ] Dans l'app : coller le lien + Client ID/Secret Cloudflare > Appairer. Accepter micro, notifications, appareils à proximité.
+- [ ] Sur le téléphone : Paramètres > Applis > GLaDOS > Batterie > **Non restreinte** (sinon Samsung coupe le service en poche).
+- [ ] Tester : dehors en 4G, écouteurs Bluetooth, un appui sur le bouton des écouteurs = parler, un 2e appui = envoyer.
+
+Utilisation :
+- **Appui pour parler** (par défaut) : bouton des écouteurs, de la notification ou de l'écran. Pas besoin de dire « GLaDOS ».
+- **Mains libres** : micro toujours ouvert, il faut dire « GLaDOS » comme sur le PC.
+- **Mode texte** (en cours) : les réponses s'affichent seulement (écran + notification), rien n'est joué.
+- **Écrire** : la zone de texte en bas, la réponse est lue dans les écouteurs (mode voix) ou juste affichée (mode texte).
+- Si le lien d'appairage a fuité : `uv run --no-sync glados pair --reset` (déconnecte tous les appareils).
+
 ## En cas de problème
 
 - `no kernel image is available` : torch installé sans `cu128`. Le réinstaller avec la commande de l'étape 3.

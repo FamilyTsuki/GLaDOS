@@ -397,7 +397,7 @@ def pairing_links(webapp_config: WebappConfig, token: str, port: int | None = No
 
     scheme = "https" if webapp_config.tls else "http"
     wildcard = webapp_config.host in ("0.0.0.0", "::", "")
-    links = []
+    links = [f"{webapp_config.public_url.rstrip('/')}/?token={token}"] if webapp_config.public_url else []
     for address in sorted(local_addresses()) if wildcard else [webapp_config.host]:
         if webapp_config.tls and not webapp_config.tls_cert and not certifiable(address):
             continue  # The generated certificate cannot cover public addresses.

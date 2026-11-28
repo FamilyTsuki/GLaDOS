@@ -315,7 +315,16 @@ class _Handler(BaseHTTPRequestHandler):
         """This request's paired-device id, if it carries a live session."""
         return self.server.sessions.lookup(auth.cookie_token(self.headers.get("Cookie")), self.client_address[0])
 
+    # A reverse proxy or tunnel on this PC (cloudflared, Caddy...) connects from loopback on behalf of
+    # someone on the internet; these headers mark such requests, and their sender must still pair.
+    _PROXY_HEADERS = ("Cf-Connecting-Ip", "Cf-Ray", "Cdn-Loop", "X-Forwarded-For", "X-Real-Ip", "Forwarded")
+
+    def _proxied(self) -> bool:
+        return any(self.headers.get(name) for name in self._PROXY_HEADERS)
+
     def _from_this_machine(self) -> bool:
+        if self._proxied():
+            return False
         # Opening the PC's own LAN address from the PC arrives from that address, not from loopback.
         address = self.client_address[0].split("%", 1)[0].lower()
         return self.server.trust_loopback and (auth.is_loopback(address) or address in local_addresses())
@@ -1022,10 +1031,31 @@ class _Handler(BaseHTTPRequestHandler):
 
         agent = self.headers.get("User-Agent", "")
         label = "Phone" if any(word in agent for word in ("Mobile", "Android", "iPhone")) else "Browser"
-        label += " · " + self.client_address[0]
+        label += " · " + (self.headers.get("Cf-Connecting-Ip") or self.client_address[0])
         # The page pings every 2 s; a vanished phone hands audio back to the PC.
         self.connection.settimeout(10)
         client = audio.attach(label, lambda text: send(0x1, text.encode()), lambda data: send(0x2, data))
+        done = threading.Event()
+        bus = getattr(self.server.engine, "observability_bus", None)
+        if bus is not None:
+            # Tell the phone what she understood: in the street, a misheard sentence is otherwise invisible.
+            heard = bus.subscribe()
+
+            def forward_transcripts() -> None:
+                try:
+                    while not done.is_set():
+                        try:
+                            event = heard.get(timeout=0.5)
+                        except queue.Empty:
+                            continue
+                        if event.source == "asr" and event.kind == "user_input":
+                            send(0x1, ("heard:" + event.message).encode())
+                except OSError:
+                    pass
+                finally:
+                    bus.unsubscribe(heard)
+
+            threading.Thread(target=forward_transcripts, name="RemoteAudioTranscripts", daemon=True).start()
         try:
             while True:
                 message = self._ws_receive()
@@ -1038,6 +1068,8 @@ class _Handler(BaseHTTPRequestHandler):
                     text = payload.decode("utf-8", "replace")
                     if text.startswith("played:") and text[7:].isdigit():
                         audio.played(client, int(text[7:]))
+                    elif text in ("ptt:down", "ptt:up"):
+                        audio.push_to_talk(client, text == "ptt:down")
                 elif opcode == 0x9:
                     send(0xA, payload)
                 elif opcode == 0x8:
@@ -1046,6 +1078,7 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError:  # Includes the keepalive timeout.
             pass
         finally:
+            done.set()
             audio.detach(client)
 
     def _ws_receive(self) -> tuple[int, bytes] | None:

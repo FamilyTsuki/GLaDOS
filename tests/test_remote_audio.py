@@ -121,6 +121,34 @@ def test_phone_voice_is_detected_but_muted_while_glados_speaks_on_it() -> None:
     audio.close()
 
 
+def test_push_to_talk_counts_while_held_and_shortly_after(monkeypatch: pytest.MonkeyPatch) -> None:
+    from glados.audio_io import remote_io
+
+    clock = [100.0]
+    monkeypatch.setattr(remote_io.time, "monotonic", lambda: clock[0])
+    audio = RemoteSwitchAudioIO(_LocalAudio())
+    assert not audio.push_to_talk_recent(), "No phone, no button"
+    client, _ = _client(audio)
+    assert not audio.push_to_talk_recent()
+    audio.push_to_talk(client, True)
+    clock[0] += 30
+    assert audio.push_to_talk_recent(), "Held for a long sentence"
+    audio.push_to_talk(client, False)
+    clock[0] += audio.PTT_GRACE_S - 0.5
+    assert audio.push_to_talk_recent(), "The utterance is still being transcribed"
+    clock[0] += 1
+    assert not audio.push_to_talk_recent()
+    audio.close()
+
+
+def test_reply_text_is_sent_before_its_audio() -> None:
+    audio = RemoteSwitchAudioIO(_LocalAudio())
+    _, sink = _client(audio)
+    audio.start_speaking(np.zeros(160, np.float32), 16000, text="Bonjour.\nEncore vous.")
+    assert sink.text[-2:] == ["say:1:Bonjour.\nEncore vous.", "play16:1:16000"]
+    audio.close()
+
+
 def test_newest_device_wins_and_silent_browser_counts_as_played() -> None:
     audio = RemoteSwitchAudioIO(_LocalAudio())
     first, first_sink = _client(audio)
@@ -182,6 +210,39 @@ def test_phone_attaches_over_https_websocket_and_detaches_on_close(https_console
     while audio.remote_status()["active"] and time.monotonic() < deadline:
         time.sleep(0.02)
     assert not audio.remote_status()["active"], "Closing the page returns audio to the PC"
+
+
+def test_app_holds_talk_button_and_sees_what_she_understood(tmp_path: Path) -> None:
+    from glados.observability.bus import ObservabilityBus
+
+    hosts = console_hosts("127.0.0.1", [])
+    cert, key = ensure_certificate(hosts, tmp_path)
+    audio = RemoteSwitchAudioIO(_LocalAudio())
+    engine = _Engine(audio)
+    engine.observability_bus = ObservabilityBus()
+    server = WebappServer(engine, host="127.0.0.1", port=0, tls=server_context(cert, key))
+    server.start()
+    try:
+        port = server.bound_port
+        with connect(
+            f"wss://127.0.0.1:{port}/api/audio/remote",
+            ssl=ssl.create_default_context(cafile=tmp_path / "ca.pem"),
+            origin=f"https://127.0.0.1:{port}",
+        ) as ws:
+            deadline = time.monotonic() + 3
+            while not audio.remote_status()["active"] and time.monotonic() < deadline:
+                time.sleep(0.02)
+            ws.send("ptt:down")
+            deadline = time.monotonic() + 3
+            while not audio.push_to_talk_recent() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert audio.push_to_talk_recent()
+            time.sleep(0.6)  # The transcript forwarder subscribes right after attaching.
+            engine.observability_bus.emit("asr", "user_input", "quelle heure est-il")
+            assert ws.recv(timeout=3) == "heard:quelle heure est-il"
+    finally:
+        server.shutdown()
+        audio.close()
 
 
 def test_remote_audio_rejects_cross_origin_pages(https_console: tuple) -> None:

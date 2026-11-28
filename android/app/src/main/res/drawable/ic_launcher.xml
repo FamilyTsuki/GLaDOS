@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An amber eye on a dark disc. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#1C1C1E"
+        android:pathData="M12,0a12,12 0 1,0 0.001,0z" />
+    <path
+        android:fillColor="#3A3A3C"
+        android:pathData="M12,4a8,8 0 1,0 0.001,0z" />
+    <path
+        android:fillColor="#FFB000"
+        android:pathData="M12,8a4,4 0 1,0 0.001,0z" />
+    <path
+        android:fillColor="#FFF4D6"
+        android:pathData="M12,10.5a1.5,1.5 0 1,0 0.001,0z" />
+</vector>

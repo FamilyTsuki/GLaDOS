@@ -19,12 +19,14 @@ import json
 import os
 import shutil
 
+# isort: off
 from unsloth import FastLanguageModel  # must be imported before trl/transformers
 
 import torch
 from datasets import Dataset
 from trl import SFTConfig, SFTTrainer
 from unsloth.chat_templates import train_on_responses_only
+# isort: on
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 

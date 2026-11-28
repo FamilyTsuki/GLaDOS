@@ -35,6 +35,9 @@ class RemoteClient:
         self.since = time.time()
         self.vad = VAD()
         self.pending = np.empty((0,), dtype=np.float32)
+        # Push-to-talk: while the button is held (and shortly after), speech needs no wake word.
+        self.ptt_down = False
+        self.ptt_released_at: float | None = None
 
 
 class RemoteSwitchAudioIO(AudioIO):
@@ -105,6 +108,25 @@ class RemoteSwitchAudioIO(AudioIO):
                     voice = False
             self._enqueue(window, voice)
 
+    # Seconds after the push-to-talk button is released during which the utterance still counts as
+    # addressed to her: the VAD pause and the ASR run after the release.
+    PTT_GRACE_S = 4.0
+
+    def push_to_talk(self, client: RemoteClient, down: bool) -> None:
+        """The app's talk button (on screen or the earbuds) was pressed or released."""
+        client.ptt_down = down
+        if not down:
+            client.ptt_released_at = time.monotonic()
+
+    def push_to_talk_recent(self) -> bool:
+        """Whether the active remote client is holding, or just released, its talk button."""
+        with self._lock:
+            client = self._client
+        if client is None:
+            return False
+        released = client.ptt_released_at
+        return client.ptt_down or (released is not None and time.monotonic() - released <= self.PTT_GRACE_S)
+
     def played(self, client: RemoteClient, track: int) -> None:
         """The browser finished playing ``track``."""
         with self._lock:
@@ -150,6 +172,8 @@ class RemoteSwitchAudioIO(AudioIO):
             return
         try:
             # int16 halves the Wi-Fi traffic of float32; the new verb keeps stale pages from misreading it.
+            if text:  # Lets the app show the reply, or only show it in discreet mode.
+                client.send_text(f"say:{track}:{text}")
             client.send_text(f"play16:{track}:{rate}")
             pcm = np.clip(np.asarray(audio_data, dtype=np.float32), -1.0, 1.0) * 32767.0
             client.send_binary(pcm.astype("<i2").tobytes())

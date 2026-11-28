@@ -751,10 +751,34 @@ def test_the_pcs_own_lan_address_counts_as_this_machine(monkeypatch) -> None:
     from glados.webapp import server as server_module
 
     monkeypatch.setattr(server_module, "local_addresses", lambda: frozenset({"10.0.0.7"}))
-    handler = SimpleNamespace(server=SimpleNamespace(trust_loopback=True))
+    handler = SimpleNamespace(server=SimpleNamespace(trust_loopback=True), headers={})
+    handler._proxied = lambda: False
     for address, local in (("10.0.0.7", True), ("127.0.0.1", True), ("10.0.0.8", False)):
         handler.client_address = (address, 0)
         assert server_module._Handler._from_this_machine(handler) is local
+
+
+def test_requests_relayed_by_a_local_tunnel_must_still_pair() -> None:
+    # cloudflared connects from loopback on behalf of anyone on the internet.
+    token = "t" * 43
+    server = WebappServer(_FakeEngine(), host="127.0.0.1", port=0, token=token)
+    server.start()
+    try:
+        for header in ("Cf-Connecting-Ip", "X-Forwarded-For", "Forwarded"):
+            conn = http.client.HTTPConnection("127.0.0.1", server.bound_port, timeout=5)
+            conn.request("GET", "/api/snapshot", headers={header: "203.0.113.9"})
+            assert conn.getresponse().status == 401, header
+            conn.close()
+        conn = http.client.HTTPConnection("127.0.0.1", server.bound_port, timeout=5)
+        conn.request("GET", "/api/snapshot", headers={"Authorization": "Bearer " + token, "Cf-Ray": "1"})
+        assert conn.getresponse().status == 200
+        conn.close()
+        conn = http.client.HTTPConnection("127.0.0.1", server.bound_port, timeout=5)
+        conn.request("GET", "/api/snapshot")
+        assert conn.getresponse().status == 200  # the PC itself stays trusted
+        conn.close()
+    finally:
+        server.shutdown()
 
 
 def test_plain_http_on_tls_port_redirects_to_the_same_host(tmp_path: Path) -> None:
@@ -778,3 +802,17 @@ def test_plain_http_on_tls_port_redirects_to_the_same_host(tmp_path: Path) -> No
         assert conn.getresponse().status == 200, "TLS clients are unaffected"
     finally:
         server.shutdown()
+
+
+def test_public_url_is_an_allowed_host_and_the_first_pairing_link() -> None:
+    from glados.cli import pairing_links
+    from glados.webapp.config import WebappConfig
+
+    config = WebappConfig(
+        enabled=True, host="0.0.0.0", allowed_hosts=["auto"], tls=True, public_url="https://GLaDOS.example.com/"
+    )
+    assert config.allowed_hosts == ["auto", "glados.example.com"]
+    assert pairing_links(config, "t" * 43)[0] == "https://GLaDOS.example.com/?token=" + "t" * 43
+    for bad in ("http://glados.example.com", "https://glados.example.com/console", "glados.example.com"):
+        with pytest.raises(ValueError):
+            WebappConfig(public_url=bad)

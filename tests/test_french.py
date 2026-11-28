@@ -98,3 +98,15 @@ def test_session_ignores_hesitations_the_asr_invents(monkeypatch: pytest.MonkeyP
     for reply in ("Oui.", "Ouais, vas-y.", "Okay.", "Quoi ?", "Euh, la météo ?"):
         assert listener._accepts(reply), reply
     assert listener._accepts("Uh GLaDOS"), "naming her always counts"
+
+
+def test_holding_the_phones_talk_button_needs_no_wake_word() -> None:
+    from glados.core.speech_listener import SpeechListener
+
+    held = [False]
+    listener = SpeechListener.__new__(SpeechListener)
+    listener.wake_word, listener._interaction_state, listener.WAKE_SESSION_S = "glados", None, 0
+    listener.audio_io = SimpleNamespace(push_to_talk_recent=lambda: held[0])
+    assert not listener._accepts("quelle heure est-il")
+    held[0] = True
+    assert listener._accepts("quelle heure est-il")

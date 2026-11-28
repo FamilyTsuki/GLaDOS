@@ -339,6 +339,9 @@ class SpeechListener:
         """Whether this utterance is for GLaDOS: it names her, or follows closely enough."""
         if not self.wake_word:
             return True
+        push_to_talk = getattr(getattr(self, "audio_io", None), "push_to_talk_recent", None)
+        if callable(push_to_talk) and push_to_talk() is True:
+            return True  # The talk button was held: nothing else is addressed to her.
         now = time.monotonic()
         if self._wakeword_detected(text):
             if self.WAKE_SESSION_S > 0:

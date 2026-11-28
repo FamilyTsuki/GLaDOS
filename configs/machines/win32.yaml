@@ -11,3 +11,7 @@ Glados:
     summary_interval_s: 60           # The 300 s on the laptop protected its shared iGPU; a dedicated GPU does not need it
   autonomy:
     cooldown_s: 30
+  # Cloudflare tunnel address, added below by scripts/setup_tunnel_windows.ps1: the phone app reaches GLaDOS
+  # from anywhere through it, and `glados pair` prints this link first. Requests through it must still pair.
+  # webapp:
+  #   public_url: "https://glados.example.com"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import socket
 import time
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -58,6 +59,13 @@ class WebappConfig(BaseModel):
     tls: bool = Field(default=False, description="Serve over HTTPS; phones need it for microphone access.")
     tls_cert: str | None = Field(default=None, description="PEM certificate; a self-signed one is generated if unset.")
     tls_key: str | None = Field(default=None, description="PEM private key matching tls_cert.")
+    public_url: str | None = Field(
+        default=None,
+        description=(
+            "Address of a tunnel or reverse proxy in front of the console (e.g. https://glados.example.com). "
+            "Its host is accepted, `glados pair` prints it first, and its requests must still pair."
+        ),
+    )
     remote_audio: bool = Field(default=True, description="Let a connected browser take over microphone and speaker.")
     access_token: str | None = Field(
         default=None,
@@ -70,6 +78,12 @@ class WebappConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_hosts(self) -> WebappConfig:
+        if self.public_url:
+            parsed = urlparse(self.public_url)
+            if parsed.scheme != "https" or not parsed.hostname or parsed.path not in ("", "/") or parsed.query:
+                raise ValueError("public_url must look like https://glados.example.com")
+            if parsed.hostname.lower() not in (h.lower() for h in self.allowed_hosts):
+                self.allowed_hosts = [*self.allowed_hosts, parsed.hostname.lower()]
         if self.enabled:
             console_hosts(self.host, self.allowed_hosts)
         if (self.tls_cert is None) != (self.tls_key is None):
