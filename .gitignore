@@ -216,3 +216,6 @@ data/code_agent/
 data/.sync-base.json
 data/.sync-folder
 *.conflict-*
+
+# local fine-tune checkpoints (training/train_local.py)
+training/outputs/

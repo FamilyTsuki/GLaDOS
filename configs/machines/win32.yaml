@@ -2,6 +2,9 @@
 # whenever GLaDOS runs on Windows. A file named after a PC (configs/machines/<hostname>.yaml) wins over this one.
 Glados:
   llm_model: "glados-ft"             # Same fine-tuned personality as on the laptop (import: scripts/setup_windows_pc.ps1)
+  # 8B fine-tune (more general knowledge), once trained on this PC with
+  # `python training/train_local.py --size 8b` and `ollama create glados-ft-8b -f training/Modelfile.8b`:
+  # llm_model: "glados-ft-8b"
   agent:
     vision_model: "qwen2.5vl:7b"     # 16 GB of dedicated VRAM: the larger vision model fits beside the chat model
   health:
