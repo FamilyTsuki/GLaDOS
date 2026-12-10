@@ -8,7 +8,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from generate_dataset import TOOLS
+from generate_dataset import TOOLS, near_dup, toks
 
 HERE = Path(__file__).parent
 CHATBOT = re.compile(
@@ -44,6 +44,7 @@ def reason(ex: dict) -> str | None:
 
 def main() -> None:
     seen: set[str] = set()
+    pool: list[frozenset[str]] = []
     kept: list[dict] = []
     dropped: Counter[str] = Counter()
     for part in sorted((HERE / "parts").glob("*.jsonl")):
@@ -54,6 +55,11 @@ def main() -> None:
                 dropped["doublon"] += 1
                 continue
             seen.add(q)
+            t = toks(ex["messages"][0]["content"])
+            if near_dup(t, pool):
+                dropped["quasi-doublon"] += 1
+                continue
+            pool.append(t)
             r = reason(ex)
             if r:
                 dropped[r] += 1

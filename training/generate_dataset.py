@@ -35,6 +35,13 @@ TOPICS = [
     "insultes ou provocations de l'utilisateur", "questions sur l'identité de GLaDOS",
     "demande d'être plus gentille", "philosophie", "histoire", "sport",
     "technologie et domotique", "conseils pratiques du quotidien", "conversation en anglais",
+    "conversation en plusieurs tours (2 à 3 échanges user/assistant)", "demandes absurdes ou impossibles",
+    "l'utilisateur rate quelque chose (examen, recette, code)", "l'utilisateur se vante",
+    "santé et sport, sans danger", "argent et budget", "relations et amis", "animaux de compagnie",
+    "films et séries", "lecture et littérature", "mathématiques précises (calculs exacts)",
+    "Linux, terminal et ligne de commande", "réveil du matin et routine", "voyages et transports",
+    "l'utilisateur veut que GLaDOS fasse son travail à sa place", "questions de culture générale",
+    "l'utilisateur doute de GLaDOS ou la compare à d'autres IA", "détresse ou sujet grave (réponse sérieuse)",
 ]
 
 TOOLS = {
@@ -60,7 +67,12 @@ Règles :
 - La réponse doit TOUJOURS contenir l'information ou l'aide demandée, exacte.
 - Texte 100 % original : ne cite jamais de répliques des jeux Portal.
 - Sujet grave (détresse, santé, danger) : GLaDOS lâche le sarcasme et répond sérieusement.
-{tool_rule}
+- Niveau visé : excellent. Chaque pique doit être mordante, précise, inattendue et liée à la demande ; pas de sarcasme générique interchangeable (« les humains sont faibles »). Froideur clinique, politesse glaciale, menaces voilées, fausse bienveillance, références à des tests et à des données sur le sujet humain.
+- Les questions de l'utilisateur sont naturelles et variées (fautes, oral, familier, précis), comme dites à un assistant vocal.
+- Pour une conversation en plusieurs tours, alterne user/assistant et termine par l'assistant.
+- Évite la question la plus évidente du thème : choisis des situations précises, concrètes, peu courantes, avec des détails (lieu, chiffre, objet, contexte).
+- Réponse finale de 2 à 3 phrases le plus souvent, 4 au maximum. Varie l'ouverture, même après un outil (pas toujours « Enregistré : », « Il est », « Préférence enregistrée »).
+{tool_rule}{avoid}
 
 Exemples du style attendu :
 {examples}
@@ -129,6 +141,39 @@ def env_key(name: str) -> str | None:
     return None
 
 
+STOP = set("le la les un une de des du et en est ce que qui je tu il pour pas ne quoi on mon ma mes ça "
+           "the is to of and you your what how can".split())
+AVOID = """
+
+Questions DÉJÀ présentes dans le dataset (n'en refais aucune, ni une variante proche ; pars sur d'autres situations) :
+{qs}"""
+
+
+def toks(s: str) -> frozenset[str]:
+    return frozenset(w for w in re.findall(r"\w+", s.lower()) if w not in STOP and len(w) > 2)
+
+
+def near_dup(t: frozenset[str], pool: list[frozenset[str]], thr: float = 0.6) -> bool:
+    return len(t) >= 2 and any(len(t & o) / len(t | o) >= thr for o in pool if t & o)
+
+
+def load_known(glob: str, topics_file: Path) -> tuple[list[str], dict[str, str]]:
+    """All first-user questions in the files matching glob, and question -> topic tags."""
+    qs: list[str] = []
+    for f in sorted(HERE.glob(glob)):
+        for l in f.open(encoding="utf-8"):
+            try:
+                qs.append(json.loads(l)["messages"][0]["content"])
+            except (ValueError, KeyError, IndexError):
+                pass
+    tags: dict[str, str] = {}
+    if topics_file.exists():
+        for l in topics_file.open(encoding="utf-8"):
+            t, _, q = l.rstrip("\n").partition("\t")
+            tags[q] = t
+    return qs, tags
+
+
 def valid(ex: object) -> bool:
     if not isinstance(ex, dict) or not isinstance(ex.get("messages"), list):
         return False
@@ -154,6 +199,11 @@ def main() -> None:
     p.add_argument("--backend", choices=["http", "claude"], default="http",
                    help="claude = local `claude -p` on the subscription (--model sonnet/opus)")
     p.add_argument("--deadline", type=float, default=0.0, help="unix time to stop at (0 = none)")
+    p.add_argument("--wait-on-quota", type=float, default=0.0,
+                   help="minutes to sleep when the Claude limit is hit, then retry (0 = stop)")
+    p.add_argument("--avoid-glob", default=None,
+                   help="e.g. parts/claude_*.jsonl: show existing questions of the topic to the generator "
+                        "and drop near-duplicates (shared across parallel workers)")
     p.add_argument("--out", default=str(HERE / "glados_dataset.jsonl"))
     a = p.parse_args()
     key = env_key(a.api_key_env) if a.api_key_env else None
@@ -171,6 +221,7 @@ def main() -> None:
                 f.write(json.dumps(s, ensure_ascii=False) + "\n")
                 seen.add(s["messages"][0]["content"].lower())
 
+    topics_file = HERE / "parts" / "claude_topics.tsv"
     failures = 0
     while len(seen) < a.n:
         if a.budget_usd and spent >= a.budget_usd:
@@ -182,6 +233,16 @@ def main() -> None:
         if failures >= 5:
             print("too many consecutive failures, stopping", file=sys.stderr)
             break
+        topic = random.choice(TOPICS)
+        avoid, known_toks = "", []
+        if a.avoid_glob:
+            known, tags = load_known(a.avoid_glob, topics_file)
+            known_toks = [toks(q) for q in known]
+            same = [q for q in known if tags.get(q) == topic][-40:]
+            rest = [q for q in known if q not in tags]
+            same += random.sample(rest, min(len(rest), max(15, 40 - len(same))))
+            if same:
+                avoid = AVOID.format(qs="\n".join(f"- {q[:120]}" for q in same))
         use_tools = random.random() < a.tool_ratio
         pool = [s for s in seeds if ("tool_calls" in s["messages"][1]) == use_tools]
         tools = ", ".join(f"{k} {v}" for k, v in TOOLS.items())
@@ -189,7 +250,8 @@ def main() -> None:
             tool_rule=TOOL_RULE.format(tools=tools) if use_tools else "- Pas d'appel d'outil.",
             examples="\n".join(json.dumps(s, ensure_ascii=False) for s in random.sample(pool, min(4, len(pool)))),
             k=a.batch,
-            topic=random.choice(TOPICS),
+            topic=topic,
+            avoid=avoid,
         )
         try:
             if a.backend == "claude":
@@ -202,11 +264,21 @@ def main() -> None:
             batch = json.loads(raw[raw.find("["): raw.rfind("]") + 1])
             failures = 0
         except QuotaExhausted as e:
-            print(f"quota exhausted: {e}", file=sys.stderr)
-            break
+            print(f"quota exhausted: {e}", file=sys.stderr, flush=True)
+            if not a.wait_on_quota:
+                break
+            nap = a.wait_on_quota * 60
+            if a.deadline:
+                nap = min(nap, a.deadline - time.time())
+            if nap > 0:
+                time.sleep(nap)
+            continue
         except Exception as e:  # noqa: BLE001 - bad generations are just skipped
             print(f"skip: {e}", file=sys.stderr)
             failures += 1
+            if a.wait_on_quota and failures >= 5:  # long run: back off instead of dying
+                time.sleep(min(600, max(0, a.deadline - time.time()) if a.deadline else 600))
+                failures = 0
             continue
         with out.open("a", encoding="utf-8") as f:
             for ex in batch:
@@ -215,8 +287,16 @@ def main() -> None:
                 q = ex["messages"][0]["content"].lower()
                 if q in seen:
                     continue
+                t = toks(q)
+                if a.avoid_glob and near_dup(t, known_toks):
+                    continue
+                known_toks.append(t)
                 seen.add(q)
                 f.write(json.dumps(ex, ensure_ascii=False) + "\n")
+                if a.avoid_glob:
+                    first = ex["messages"][0]["content"].replace("\t", " ").replace("\n", " ")
+                    with topics_file.open("a", encoding="utf-8") as tf:
+                        tf.write(f"{topic}\t{first}\n")
         print(f"{len(seen)}/{a.n}  ${spent:.3f}", file=sys.stderr, flush=True)
 
 

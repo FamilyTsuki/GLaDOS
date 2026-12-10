@@ -70,12 +70,19 @@ def main() -> None:
     p.add_argument("--batch", type=int, default=8, help="examples per request")
     p.add_argument("--force", action="store_true", help="ignore the time window (manual test)")
     p.add_argument("--minutes", type=float, default=5, help="with --force: how long to run")
+    p.add_argument("--until", default=None, help="with --force: stop at this local time, HH:MM (next occurrence)")
+    p.add_argument("--wait-on-quota", type=float, default=0,
+                   help="minutes to sleep when the 5-hour limit is hit, then retry (0 = stop)")
     a = p.parse_args()
 
     now = time.time()
     win = weekly_window(now)
     if a.force:
         deadline = now + a.minutes * 60
+        if a.until:
+            h, m = map(int, a.until.split(":"))
+            t = datetime.now().replace(hour=h, minute=m, second=0, microsecond=0)
+            deadline = t.timestamp() if t.timestamp() > now else t.timestamp() + 86400
         reset_key = f"force-{int(now)}"
     else:
         if win is None:
@@ -115,7 +122,8 @@ def main() -> None:
         procs.append(subprocess.Popen(
             [sys.executable, str(TRAINING / "generate_dataset.py"), "--backend", "claude",
              "--model", a.model, "--batch", str(a.batch), "--n", "1000000",
-             "--deadline", str(deadline), "--out", str(out)],
+             "--deadline", str(deadline), "--wait-on-quota", str(a.wait_on_quota),
+             "--avoid-glob", "parts/claude_*.jsonl", "--out", str(out)],
             stdout=logf, stderr=subprocess.STDOUT, cwd=TRAINING,
         ))
     for pr in procs:
