@@ -446,3 +446,24 @@ def test_collapsed_vision_scope_is_revoked_after_saved_edit(
     settings = router.store.snapshot()
     router.store.mutate({"action": "save", "revision": settings["revision"], "list": settings["lists"][0]})
     assert not router.store.authorize_scope(result, "vision_look")
+
+
+def test_coding_request_routes_to_code_agent_not_conversation(
+    router: DecisionRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from glados.tools.agent import agent_definitions
+
+    code = next(t for t in agent_definitions if t["function"]["name"] == "code_agent")
+    tools = [*router.store.tools(), code]
+    router.store.tools = lambda: tools
+    tree = router.tree(router.store.get())
+    root = tree.nodes["area"]
+    assert root.scopes["area_code"] == ["code_agent"]
+    assert "Coding agent" in root.decision.instructions
+    post = scripted_scores(router, monkeypatch, [("area", "area_code")])
+    result = router.score(
+        router.store.get(), "Est-ce que tu pourrais utiliser Claude pour me faire le jeu de la vie dans le terminal ?"
+    )
+    assert result["action"] == "plan" and result["category"] == "code"
+    assert result["tool_scope"] == ["code_agent"] and post.call_count == 1
+    assert router.store.authorize_scope(result, "code_agent")

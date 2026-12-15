@@ -39,6 +39,7 @@ from .operator_state import CONSOLE_PROMPT
 from .processor_turn import ProcessorTurn, ResponseState
 from .prompts import (
     ACTION_TOOL_INSTRUCTIONS,
+    CODE_REQUEST_INSTRUCTIONS,
     DELEGATE_INSTRUCTIONS,
     ROUTING_FALLBACK_INSTRUCTIONS,
     SEARCH_AVAILABLE_INSTRUCTIONS,
@@ -59,6 +60,7 @@ from .tool_offer import (
     filter_tools_for_message,
     is_self_improve_request,
     measurement_hint,
+    wants_code,
     wants_search,
 )
 
@@ -812,7 +814,12 @@ class LanguageModelProcessor(LLMWireFormat):
                             "routing", "error", "Routing failed; no action executed", level="warning"
                         )
                     turn.route = {"action": "assist"}
-                if turn.draft and (turn.route["action"] != "reply" or turn.route.get("context_source") == "clock"):
+                turn.code_requested = self._code_override(turn)
+                if turn.draft and (
+                    turn.route["action"] != "reply"
+                    or turn.route.get("context_source") == "clock"
+                    or turn.code_requested  # The draft has no tools: it would answer instead of starting the agent.
+                ):
                     turn.draft.cancel()
                     turn.draft = None
                 if self._observability_bus:
@@ -844,6 +851,26 @@ class LanguageModelProcessor(LLMWireFormat):
                     return False
         return not (
             self._quiet_mode() or self._reply_generation != self._quiet_generation() or self._autonomy_cancelled()
+        )
+
+    def _code_override(self, turn: ProcessorTurn) -> bool:
+        """A coding request the router took for conversation still reaches the coding agent.
+
+        The one-token router reads polite requests ("could you use Claude to make...") as small talk, and its
+        reply and fallback routes drop code_agent, so the model could only answer that it cannot.
+        """
+        route = turn.route or {}
+        content = turn.llm_message.get("content")
+        return (
+            route.get("action") in {"reply", "assist"}
+            and route.get("context_source") != "clock"
+            and not turn.autonomy_mode
+            and not self._autonomy_response
+            and bool(turn.llm_input.get("_allow_tools", True))
+            and turn.llm_message.get("role") == "user"
+            and isinstance(content, str)
+            and any(t.get("function", {}).get("name") == "code_agent" for t in self.extra_tools)
+            and wants_code(content)
         )
 
     def _prepare_reply(self, turn: ProcessorTurn) -> bool:
@@ -1038,6 +1065,11 @@ class LanguageModelProcessor(LLMWireFormat):
                 if not self._remote_backend:
                     offered = search
             turn.tools = offered
+        if turn.code_requested and not any(t.get("function", {}).get("name") == "code_agent" for t in turn.tools):
+            turn.tools = [
+                *turn.tools,
+                *(t for t in self.extra_tools if t.get("function", {}).get("name") == "code_agent"),
+            ]
         turn.tool_names = {
             tool.get("function", {}).get("name", "") for tool in turn.tools if tool.get("function", {}).get("name")
         }
@@ -1070,8 +1102,10 @@ class LanguageModelProcessor(LLMWireFormat):
                     }
                 ),
             )
-        if turn.route and turn.route["action"] in {"assist", "clarify"}:
+        if turn.route and turn.route["action"] in {"assist", "clarify"} and not turn.code_requested:
             self._add_request_context(turn.base_messages, ROUTING_FALLBACK_INSTRUCTIONS)
+        if turn.code_requested:
+            self._add_request_context(turn.base_messages, CODE_REQUEST_INSTRUCTIONS)
         if turn.llm_input.get("_tool_reply_context") and not turn.autonomy_mode:
             self._add_request_context(
                 turn.base_messages,

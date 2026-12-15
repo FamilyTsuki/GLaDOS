@@ -42,6 +42,15 @@ DELEGATE_INSTRUCTIONS = (
     "work on a software project (writing, fixing or testing code) goes to code_agent instead of delegate_task."
 )
 
+CODE_REQUEST_INSTRUCTIONS = (
+    "The owner is asking for software work, or speaking about the current coding project. code_agent is your "
+    "coding agent (Claude Code or Antigravity): call it in this reply - start for new work, with the project name "
+    "and a complete task in the owner's terms (sensible defaults for anything they left open), reply/show/status "
+    "for the current project - then say in one short sentence that it is on it. Do not write the code yourself, "
+    "do not ask which features they want first, and never say you cannot use Claude. If this is plainly not "
+    "about software, ignore code_agent and answer normally."
+)
+
 ROUTING_FALLBACK_INSTRUCTIONS = (
     "[Routing status for this request]\nThe fast router did not authorize a fixed action. Interpret "
     "the original request yourself using the offered read-only capabilities."

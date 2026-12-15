@@ -194,6 +194,8 @@ class VoiceService : LifecycleService() {
                     AppState.setError(null)
                     refresh()
                     ping(webSocket)
+                    // While the PC is on, learn how to wake it later.
+                    Thread { runCatching { api.learnWakeTarget() } }.start()
                 }
             }
 

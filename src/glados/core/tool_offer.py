@@ -367,6 +367,24 @@ LOCAL_TARGET = re.compile(
 )
 
 
+# Accent-free stems of a request for software work, narrower than the "code" offer keywords: on a match the
+# coding agent is offered even when the router took the request for conversation.
+CODE_REQUEST = re.compile(
+    r"\bclaude\b|antigravity|\bcod(e|er|es)\b|programm|\bscripts?\b|\bprojets?\b|\bprojects?\b|\bapplis?\b"
+    r"|\bapplications?\b|\blogiciel|\bsite (web|internet)\b|\bwebsite|\bpython\b|javascript|typescript"
+    r"|\bjeu de la vie\b|game of life|\bbugs?\b"
+)
+
+
+def wants_code(content: str) -> bool:
+    """A request for the coding agent, or anything said while a coding project is in progress."""
+    if CODE_REQUEST.search(fold(content)):
+        return True
+    from ..tools.agent.coder import is_active
+
+    return is_active()
+
+
 def wants_search(content: str, last_reply: str = "") -> bool:
     """An explicit lookup, or a yes to her own offer to search: small models answer both without searching."""
     text = fold(content)

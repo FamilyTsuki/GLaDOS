@@ -34,6 +34,7 @@ class ProcessorTurn:
     data: dict[str, Any] = field(default_factory=dict)
     search_planning: bool = False
     search_requested: bool = False
+    code_requested: bool = False
     wait_s: float | None = None
     queue_depth: int | None = None
 

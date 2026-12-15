@@ -76,6 +76,18 @@ class GladosApi(private val settings: Settings) {
         }
     }
 
+    /** Remember what Wake-on-LAN needs (MAC, broadcast), while the PC can still tell us. Blocking. */
+    fun learnWakeTarget() {
+        val request = Request.Builder().url("${settings.serverUrl}/api/wake").auth().get().build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return
+            val payload = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull() ?: return
+            if (!payload.optBoolean("available")) return
+            payload.optString("mac").takeIf { WakeOnLan.parseMac(it) != null }?.let { settings.wakeMac = it }
+            payload.optString("broadcast").takeIf { it.isNotBlank() }?.let { settings.wakeBroadcast = it }
+        }
+    }
+
     /** Become GLaDOS's microphone and speaker (see webapp /api/audio/remote). */
     fun openAudio(listener: WebSocketListener): WebSocket {
         val wsUrl = settings.serverUrl.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")

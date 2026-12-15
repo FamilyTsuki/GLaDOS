@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.FilterChip
@@ -141,7 +142,10 @@ class MainActivity : ComponentActivity() {
                     scope.launch {
                         val result = withContext(Dispatchers.IO) { runCatching { api.pair(link) } }
                         busy = false
-                        result.onSuccess { onPaired() }.onFailure { error = GladosApi.describe(it) }
+                        result.onSuccess {
+                            Thread { runCatching { api.learnWakeTarget() } }.start()
+                            onPaired()
+                        }.onFailure { error = GladosApi.describe(it) }
                     }
                 },
             ) { Text(if (busy) "Connexion…" else "Appairer") }
@@ -155,9 +159,25 @@ class MainActivity : ComponentActivity() {
         var output by remember { mutableStateOf(settings.output) }
         var earbuds by remember { mutableStateOf(settings.earbudMic) }
         var draft by remember { mutableStateOf("") }
+        var wakeNote by remember { mutableStateOf<String?>(null) }
+        var wakeSettings by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
         val running = state.status != AppState.Status.STOPPED
         if (shared.isNotBlank()) { draft = shared; shared = "" }
+
+        fun wake() {
+            wakeNote = "Réveil du PC…"
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { runCatching { WakeOnLan.send(settings) } }
+                result.onSuccess {
+                    wakeNote = "Paquet de réveil envoyé : GLaDOS revient dans une minute environ."
+                    // Turn the voice link on: it keeps retrying until the PC answers.
+                    if (!running) VoiceService.start(this@MainActivity)
+                }.onFailure { wakeNote = GladosApi.describe(it) }
+            }
+        }
+
+        if (wakeSettings) WakeSettings(onDismiss = { wakeSettings = false })
 
         fun send() {
             val text = draft.trim()
@@ -218,8 +238,49 @@ class MainActivity : ComponentActivity() {
                 )
                 TextButton(::send, enabled = !state.sending && draft.isNotBlank()) { Text(if (state.sending) "…" else "Envoyer") }
             }
-            TextButton(onUnpair, Modifier.align(Alignment.End)) { Text("Désappairer") }
+            wakeNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(::wake) { Text("Réveiller le PC") }
+                TextButton({ wakeSettings = true }) { Text("Réglages réveil") }
+                Spacer(Modifier.weight(1f))
+                TextButton(onUnpair) { Text("Désappairer") }
+            }
         }
+    }
+
+    @Composable
+    private fun WakeSettings(onDismiss: () -> Unit) {
+        var mac by remember { mutableStateOf(settings.wakeMac) }
+        var remote by remember { mutableStateOf(settings.wakeRemoteHost) }
+        val valid = mac.isBlank() || WakeOnLan.parseMac(mac) != null
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Réveil du PC") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "La MAC est apprise toute seule quand le PC est allumé. À la maison (Wi-Fi), rien d'autre à faire. " +
+                            "Depuis l'extérieur : l'adresse publique de la box (ou son nom DynDNS) avec un relais Wake-on-LAN activé.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        mac, { mac = it }, Modifier.fillMaxWidth(), label = { Text("Adresse MAC du PC") },
+                        singleLine = true, isError = !valid,
+                    )
+                    OutlinedTextField(
+                        remote, { remote = it }, Modifier.fillMaxWidth(),
+                        label = { Text("Adresse externe (optionnel, hôte:port)") }, singleLine = true,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = valid,
+                    onClick = { settings.wakeMac = mac; settings.wakeRemoteHost = remote; onDismiss() },
+                ) { Text("Enregistrer") }
+            },
+            dismissButton = { TextButton(onDismiss) { Text("Annuler") } },
+        )
     }
 
     @Composable

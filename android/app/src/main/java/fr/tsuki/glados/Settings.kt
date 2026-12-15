@@ -54,6 +54,21 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("earbud_mic", true)
         set(value) = prefs.edit().putBoolean("earbud_mic", value).apply()
 
+    /** The PC's MAC address, learned from /api/wake while it was on (or typed in). */
+    var wakeMac: String
+        get() = prefs.getString("wake_mac", "") ?: ""
+        set(value) = prefs.edit().putString("wake_mac", value.trim()).apply()
+
+    /** Broadcast address of the home network, e.g. 192.168.1.255. */
+    var wakeBroadcast: String
+        get() = prefs.getString("wake_broadcast", "") ?: ""
+        set(value) = prefs.edit().putString("wake_broadcast", value.trim()).apply()
+
+    /** Optional, to wake it from outside: the router's public address or DynDNS name, with :port if not 9. */
+    var wakeRemoteHost: String
+        get() = prefs.getString("wake_remote", "") ?: ""
+        set(value) = prefs.edit().putString("wake_remote", value.trim()).apply()
+
     val paired: Boolean get() = serverUrl.isNotBlank() && session.isNotBlank()
 
     fun unpair() = prefs.edit().remove("session").apply()

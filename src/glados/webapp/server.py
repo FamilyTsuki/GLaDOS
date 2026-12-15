@@ -71,6 +71,7 @@ from .serializers import (
     serialize_slot,
     serialize_slot_full,
 )
+from .wake import stay_awake, wake_target
 
 if TYPE_CHECKING:
     from ..autonomy.mind_scheduler import MindScheduler
@@ -909,6 +910,7 @@ class _Handler(BaseHTTPRequestHandler):
         "/api/snapshot": lambda handler, engine: handler._json(200, build_snapshot(engine)),
         "/api/personality": lambda handler, engine: handler._json(200, personality_snapshot(engine)),
         "/api/state": lambda handler, engine: handler._json(200, build_state(engine)),
+        "/api/wake": lambda handler, engine: handler._json(200, wake_target()),
         "/api/minds": lambda handler, engine: handler._json(
             200, {"minds": [_serialize_or(serialize_mind, m) for m in engine.mind_registry.snapshot()]}
         ),
@@ -1056,30 +1058,32 @@ class _Handler(BaseHTTPRequestHandler):
                     bus.unsubscribe(heard)
 
             threading.Thread(target=forward_transcripts, name="RemoteAudioTranscripts", daemon=True).start()
-        try:
-            while True:
-                message = self._ws_receive()
-                if message is None:
-                    break
-                opcode, payload = message
-                if opcode == 0x2:
-                    audio.feed(client, payload)
-                elif opcode == 0x1:
-                    text = payload.decode("utf-8", "replace")
-                    if text.startswith("played:") and text[7:].isdigit():
-                        audio.played(client, int(text[7:]))
-                    elif text in ("ptt:down", "ptt:up"):
-                        audio.push_to_talk(client, text == "ptt:down")
-                elif opcode == 0x9:
-                    send(0xA, payload)
-                elif opcode == 0x8:
-                    send(0x8, payload[:2])
-                    break
-        except OSError:  # Includes the keepalive timeout.
-            pass
-        finally:
-            done.set()
-            audio.detach(client)
+        # While a phone is connected the PC must not go back to sleep (see wake.stay_awake).
+        with stay_awake():
+            try:
+                while True:
+                    message = self._ws_receive()
+                    if message is None:
+                        break
+                    opcode, payload = message
+                    if opcode == 0x2:
+                        audio.feed(client, payload)
+                    elif opcode == 0x1:
+                        text = payload.decode("utf-8", "replace")
+                        if text.startswith("played:") and text[7:].isdigit():
+                            audio.played(client, int(text[7:]))
+                        elif text in ("ptt:down", "ptt:up"):
+                            audio.push_to_talk(client, text == "ptt:down")
+                    elif opcode == 0x9:
+                        send(0xA, payload)
+                    elif opcode == 0x8:
+                        send(0x8, payload[:2])
+                        break
+            except OSError:  # Includes the keepalive timeout.
+                pass
+            finally:
+                done.set()
+                audio.detach(client)
 
     def _ws_receive(self) -> tuple[int, bytes] | None:
         """Read one (possibly fragmented) client message; None when the socket closes or misbehaves."""

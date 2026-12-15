@@ -84,3 +84,33 @@ def test_native_audio_is_attached_only_to_prepared_request(monkeypatch):
     assert processor._conversation_store.snapshot() == saved
     assert "private-audio" not in json.dumps(saved)
     assert message["content"] == "[Voice input]"
+
+
+CODE_TOOL = {"type": "function", "function": {"name": "code_agent"}}
+
+
+@pytest.mark.parametrize("action", ["reply", "assist"])
+def test_coding_request_reaches_code_agent_when_router_says_conversation(monkeypatch, action):
+    """Polite coding requests looked like small talk to the router, which then dropped code_agent."""
+    monkeypatch.setattr("glados.tools.agent.coder.is_active", lambda: False)
+    processor, _, _ = configured_processor(monkeypatch)
+    processor.extra_tools = [CODE_TOOL]
+    message = {"role": "user", "content": "Ce projet, ce serait juste de faire un petit jeu de la vie en Python."}
+    turn = ProcessorTurn(llm_input=dict(message), llm_message=message, route={"action": action})
+    turn.code_requested = processor._code_override(turn)
+    processor._build_request(turn)
+    assert turn.code_requested and "code_agent" in turn.tool_names
+    serialized = json.dumps(turn.base_messages)
+    assert "never say you cannot use Claude" in serialized
+    assert "offered read-only capabilities" not in serialized
+
+
+def test_small_talk_does_not_offer_code_agent(monkeypatch):
+    monkeypatch.setattr("glados.tools.agent.coder.is_active", lambda: False)
+    processor, _, _ = configured_processor(monkeypatch)
+    processor.extra_tools = [CODE_TOOL]
+    message = {"role": "user", "content": "Comment vas-tu aujourd'hui ?"}
+    turn = ProcessorTurn(llm_input=dict(message), llm_message=message, route={"action": "reply"})
+    turn.code_requested = processor._code_override(turn)
+    processor._build_request(turn)
+    assert not turn.code_requested and "code_agent" not in turn.tool_names
