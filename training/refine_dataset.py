@@ -14,8 +14,8 @@ import re
 import sys
 from pathlib import Path
 
-from eval_dataset import JUDGE, render
-from generate_dataset import chat, env_key
+from eval_dataset import JUDGE, llm, render
+from generate_dataset import QuotaExhausted, env_key
 
 HERE = Path(__file__).parent
 URL = "https://api.openai.com/v1/chat/completions"
@@ -33,23 +33,20 @@ Exemples :
 {items}"""
 
 
-def ask(prompt: str, key: str) -> tuple[list[dict], float]:
-    raw, u = chat(URL, "gpt-5-mini", key, prompt, "low")
-    cost = (u.get("prompt_tokens", 0) * 0.25 + u.get("completion_tokens", 0) * 2.0) / 1e6
-    raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.M)
-    return json.loads(raw[raw.find("["): raw.rfind("]") + 1]), cost
-
-
-def run_batches(ids: list[int], make_prompt, out: Path, key: str, budget: float, batch: int = 20) -> float:
+def run_batches(ids: list[int], make_prompt, out: Path, ask, budget: float, batch: int = 20) -> float:
     done = {json.loads(l)["id"] for l in out.open()} if out.exists() else set()
     todo = [i for i in ids if i not in done]
     batches = [todo[s: s + batch] for s in range(0, len(todo), batch)]
     spent = 0.0
-    with cf.ThreadPoolExecutor(6) as pool, out.open("a") as f:
-        futs = {pool.submit(ask, make_prompt(b), key): b for b in batches}
+    with cf.ThreadPoolExecutor(4) as pool, out.open("a") as f:
+        futs = {pool.submit(ask, make_prompt(b)): b for b in batches}
         for fut in cf.as_completed(futs):
             try:
                 rows, c = fut.result()
+            except QuotaExhausted as e:
+                print(f"quota exhausted, rerun later to resume: {e}", file=sys.stderr)
+                pool.shutdown(cancel_futures=True)
+                break
             except Exception as e:  # noqa: BLE001 - rerun to retry
                 print(f"skip: {e}", file=sys.stderr)
                 continue
@@ -57,7 +54,7 @@ def run_batches(ids: list[int], make_prompt, out: Path, key: str, budget: float,
             for r in rows:
                 if r.get("id") in futs[fut]:
                     f.write(json.dumps(r, ensure_ascii=False) + "\n")
-            if spent > budget:
+            if budget and spent > budget:
                 print(f"budget reached ${spent:.3f}", file=sys.stderr)
                 pool.shutdown(cancel_futures=True)
                 break
@@ -72,15 +69,25 @@ def ok(s: dict) -> bool:
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--budget-usd", type=float, default=1.0)
+    p.add_argument("--budget-usd", type=float, default=1.0, help="API spend cap (http backend only)")
+    p.add_argument("--backend", choices=["http", "claude"], default="claude")
+    p.add_argument("--model", default=None, help="default: sonnet (claude) / gpt-5.4-mini (http)")
     a = p.parse_args()
-    key = env_key("OPENAI_API_KEY") or sys.exit("OPENAI_API_KEY missing")
+    model = a.model or ("sonnet" if a.backend == "claude" else "gpt-5.4-mini")
+    key = None
+    if a.backend == "http":
+        key = env_key("OPENAI_API_KEY") or sys.exit("OPENAI_API_KEY missing")
+    budget = a.budget_usd if a.backend == "http" else 0.0
+
+    def ask(prompt: str) -> tuple[list[dict], float]:
+        return llm(prompt, a.backend, model, URL, key)
+
     data = [json.loads(l) for l in (HERE / "glados_dataset.jsonl").open(encoding="utf-8")]
     scores = {r["id"]: r for r in map(json.loads, (HERE / "eval_scores.jsonl").open())}
 
     weak = [i for i, s in scores.items() if s["persona"] <= 2 and s["outil"] == 3]
     spent = run_batches(weak, lambda b: REWRITE.format(items="\n\n".join(render(i, data[i]) for i in b)),
-                        HERE / "rewrites.jsonl", key, a.budget_usd * 0.6)
+                        HERE / "rewrites.jsonl", ask, budget * 0.6)
 
     rewritten: dict[int, dict] = {}
     for r in map(json.loads, (HERE / "rewrites.jsonl").open()):
@@ -91,7 +98,7 @@ def main() -> None:
 
     ids = list(rewritten)
     spent += run_batches(ids, lambda b: JUDGE.format(items="\n\n".join(render(i, rewritten[i]) for i in b)),
-                         HERE / "rewrite_scores.jsonl", key, a.budget_usd - spent)
+                         HERE / "rewrite_scores.jsonl", ask, max(budget - spent, 0.01) if budget else 0.0)
     new_scores = {r["id"]: r for r in map(json.loads, (HERE / "rewrite_scores.jsonl").open()) if r["id"] in rewritten}
 
     final, upgraded = [], 0

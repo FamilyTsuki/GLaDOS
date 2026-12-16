@@ -47,7 +47,7 @@ def main() -> None:
     pool: list[frozenset[str]] = []
     kept: list[dict] = []
     dropped: Counter[str] = Counter()
-    for part in sorted((HERE / "parts").glob("*.jsonl")):
+    for part in [HERE / "seeds.jsonl", *sorted((HERE / "parts").glob("*.jsonl"))]:
         for line in part.open(encoding="utf-8"):
             ex = json.loads(line)
             q = re.sub(r"\W+", " ", ex["messages"][0]["content"].lower()).strip()

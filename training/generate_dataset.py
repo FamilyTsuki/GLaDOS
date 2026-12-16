@@ -174,6 +174,17 @@ def load_known(glob: str, topics_file: Path) -> tuple[list[str], dict[str, str]]
     return qs, tags
 
 
+def pick_topic(topics_file: Path) -> str:
+    """Random topic, weighted towards the ones with the fewest generated examples so far."""
+    counts = dict.fromkeys(TOPICS, 0)
+    if topics_file.exists():
+        for l in topics_file.open(encoding="utf-8"):
+            t = l.partition("\t")[0]
+            if t in counts:
+                counts[t] += 1
+    return random.choices(TOPICS, weights=[1 / (1 + counts[t]) for t in TOPICS])[0]
+
+
 def valid(ex: object) -> bool:
     if not isinstance(ex, dict) or not isinstance(ex.get("messages"), list):
         return False
@@ -215,11 +226,8 @@ def main() -> None:
     if out.exists():
         for l in out.open(encoding="utf-8"):
             seen.add(json.loads(l)["messages"][0]["content"].lower())
-    else:  # start the dataset with the hand-written seeds
-        with out.open("w", encoding="utf-8") as f:
-            for s in seeds:
-                f.write(json.dumps(s, ensure_ascii=False) + "\n")
-                seen.add(s["messages"][0]["content"].lower())
+    # Seeds are not copied into the output: merge_dataset.py reads seeds.jsonl itself.
+    seeds_seen = {s["messages"][0]["content"].lower() for s in seeds}
 
     topics_file = HERE / "parts" / "claude_topics.tsv"
     failures = 0
@@ -233,7 +241,7 @@ def main() -> None:
         if failures >= 5:
             print("too many consecutive failures, stopping", file=sys.stderr)
             break
-        topic = random.choice(TOPICS)
+        topic = pick_topic(topics_file)
         avoid, known_toks = "", []
         if a.avoid_glob:
             known, tags = load_known(a.avoid_glob, topics_file)
@@ -285,7 +293,7 @@ def main() -> None:
                 if not valid(ex):
                     continue
                 q = ex["messages"][0]["content"].lower()
-                if q in seen:
+                if q in seen or q in seeds_seen:
                     continue
                 t = toks(q)
                 if a.avoid_glob and near_dup(t, known_toks):
